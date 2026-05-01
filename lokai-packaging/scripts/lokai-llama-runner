@@ -1,0 +1,100 @@
+#!/usr/bin/env sh
+set -eu
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  lokai-llama-runner --model /path/to/model.gguf --alias NAME [llama-server args...]
+
+Security defaults:
+  - forces --host 127.0.0.1 unless --allow-external-bind is passed
+  - requires --model to be a local existing file
+  - rejects network/download/router arguments
+USAGE
+}
+
+server_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+server="${LOKAI_LLAMA_SERVER:-$server_dir/llama-server}"
+host_seen=0
+allow_external_bind=0
+model=""
+args=""
+
+quote_arg() {
+  printf "'%s'" "$(printf "%s" "$1" | sed "s/'/'\\\\''/g")"
+}
+
+append_arg() {
+  if [ -z "$args" ]; then
+    args=$(quote_arg "$1")
+  else
+    args="$args $(quote_arg "$1")"
+  fi
+}
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --allow-external-bind)
+      allow_external_bind=1
+      shift
+      ;;
+    -hf|-hfr|--hf-repo|--hf-file|--model-url|--model-endpoint|--models-dir|--models-preset)
+      echo "lokai-llama-runner: rejected network/router argument: $1" >&2
+      exit 2
+      ;;
+    --host)
+      if [ "$#" -lt 2 ]; then
+        echo "lokai-llama-runner: --host requires a value" >&2
+        exit 2
+      fi
+      if [ "$2" != "127.0.0.1" ] && [ "$2" != "localhost" ] && [ "$allow_external_bind" != "1" ]; then
+        echo "lokai-llama-runner: refusing non-local bind: $2" >&2
+        exit 2
+      fi
+      host_seen=1
+      append_arg "$1"
+      append_arg "$2"
+      shift 2
+      ;;
+    -m|--model)
+      if [ "$#" -lt 2 ]; then
+        echo "lokai-llama-runner: $1 requires a value" >&2
+        exit 2
+      fi
+      model="$2"
+      append_arg "$1"
+      append_arg "$2"
+      shift 2
+      ;;
+    *)
+      append_arg "$1"
+      shift
+      ;;
+  esac
+done
+
+if [ -z "$model" ]; then
+  echo "lokai-llama-runner: --model is required" >&2
+  exit 2
+fi
+
+if [ ! -f "$model" ]; then
+  echo "lokai-llama-runner: model must be a local file: $model" >&2
+  exit 2
+fi
+
+if [ ! -x "$server" ]; then
+  echo "lokai-llama-runner: llama-server is not executable: $server" >&2
+  exit 2
+fi
+
+if [ "$host_seen" = "0" ]; then
+  args="$args '--host' '127.0.0.1'"
+fi
+
+eval "exec \"\$server\" $args"
